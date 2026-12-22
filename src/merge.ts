@@ -423,6 +423,19 @@ interface SourceRecord {
   refTargets: (object | undefined)[]
   index: ResolutionIndex         // the index of the call that merged the output
   value: unknown                 // the value of that call (parts that are not in its source are located in it)
+  located?: { location: Location, inherit: boolean }[] // the items located (on first lookup)
+  top?: Location[]               // the locations of the output itself (on first lookup)
+}
+
+// sourceMap: a location while a path is walked: the value there, the input value it is found below (`anchor`, placed
+// in the document of `record`) and the steps from it; paths are built only for the locations a lookup returns
+interface Location {
+  node: unknown
+  anchor: object
+  record: SourceRecord
+  steps: JsonPath
+  via?: "$ref" | "allOf"
+  target?: object                // the last $ref target on the way (an input value)
 }
 
 // keepSourceOrder: where a part of a merged node is written. A number: a part of its own at that key position of the
@@ -2583,24 +2596,35 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
 
   // ---- source map lookup ----
 
-  // a location while a path is walked: the value there besides its public description
-  interface Location extends SourceLocation { node: unknown }
+  const NO_STEPS: JsonPath = []
 
-  // the location of an input value in the document of a record: the call's source, else the call's value
+  // the location of an input value in the document of a record: the call's source, else the call's value (memoized
+  // per index: the first lookup indexes the whole document)
+  const places = new WeakMap<ResolutionIndex, WeakMap<object, { document: unknown, path: JsonPath } | null>>()
   const placeOf = (item: object, record: SourceRecord): { document: unknown, path: JsonPath } | undefined => {
+    let known = places.get(record.index)
+    if (!known) { places.set(record.index, known = new WeakMap()) }
+    const cached = known.get(item)
+    if (cached !== undefined) { return cached ?? undefined }
+    let place: { document: unknown, path: JsonPath } | null = null
     const path = record.index.pathOf(item)
-    if (path !== undefined) { return { document: record.index.source, path } }
-    if (record.value === record.index.source || typeof record.value !== "object" || record.value === null) { return undefined }
-    const inValue = indexFor(record.value).pathOf(item)
-    return inValue === undefined ? undefined : { document: record.value, path: inValue }
+    if (path !== undefined) {
+      place = { document: record.index.source, path }
+    } else if (record.value !== record.index.source && typeof record.value === "object" && record.value !== null) {
+      const inValue = indexFor(record.value).pathOf(item)
+      if (inValue !== undefined) { place = { document: record.value, path: inValue } }
+    }
+    known.set(item, place)
+    return place ?? undefined
   }
 
   const VIA = [undefined, "allOf", "$ref"] as const
 
-  // the input values the items of a record stand for (copies the merge made mapped back), with how they are reached;
-  // an item reached like the value at the node's position takes the way of that value (`here`, its locations)
-  const locate = (record: SourceRecord, here: Location[] | undefined): Location[] => {
-    const out: Location[] = []
+  // the input values the items of a record stand for (copies the merge made mapped back), with how they are reached
+  // (built once per record); `inherit`: reached like the value at the node's position
+  const located = (record: SourceRecord): { location: Location, inherit: boolean }[] => {
+    if (record.located) { return record.located }
+    const out: { location: Location, inherit: boolean }[] = []
     const seen = new Set<object>()
     const { items, hops, refTargets } = record
     for (let i = 0; i < items.length; i++) {
@@ -2619,21 +2643,31 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
           for (let j = parts.length - 1; j >= 0; j--) { stack.push(parts[j]) }
           continue
         }
-        const place = placeOf(item, record)
-        if (!place) { continue }
-        const location: Location = { node: item, document: place.document, path: place.path }
-        if (hops[i] === HOP_INHERIT) {
-          const found = here?.find((candidate) => candidate.node === item)
-          if (found?.via) { location.via = found.via }
-          if (found?.target) { location.target = found.target }
-        } else {
+        const location: Location = { node: item, anchor: item, record, steps: NO_STEPS }
+        const inherit = hops[i] === HOP_INHERIT
+        if (!inherit) {
           location.via = VIA[hops[i]]
-          const target = refTargets[i]
-          const targetPlace = target ? placeOf(target, record) : undefined
-          if (targetPlace) { location.target = targetPlace.path }
+          if (refTargets[i]) { location.target = refTargets[i] }
         }
-        out.push(location)
+        out.push({ location, inherit })
       }
+    }
+    record.located = out
+    return out
+  }
+
+  // the locations of a record's items; an item reached like the value at the node's position takes the way of that
+  // value (`here`, its locations)
+  const locate = (record: SourceRecord, here: Location[] | undefined): Location[] => {
+    const list = located(record)
+    const out: Location[] = []
+    for (const { location, inherit } of list) {
+      const found = inherit ? here?.find((candidate) => candidate.node === location.node) : undefined
+      if (!found || (!found.via && !found.target)) {
+        out.push(location)
+        continue
+      }
+      out.push({ ...location, via: found.via, target: found.target })
     }
     return out
   }
@@ -2664,10 +2698,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       } else {
         continue
       }
-      const next: Location = { node: (node as Record<string | number, unknown>)[step], document: location.document, path: [...location.path, step] }
-      if (location.via) { next.via = location.via }
-      if (location.target) { next.target = location.target }
-      out.push(next)
+      out.push({ ...location, node: (node as Record<string | number, unknown>)[step], steps: [...location.steps, step] })
     }
     // a value one of several sources writes as it is (the last title, the tightest bound) comes from those sources
     if (out.length > 1 && (typeof child !== "object" || child === null)) {
@@ -2677,25 +2708,42 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     return out
   }
 
+  const steps = new WeakMap<Location[], Map<string | number, Location[]>>()
+
   const sourcesOf = (output: unknown, path: JsonPath = []): SourceLocation[] => {
     if (typeof output !== "object" || output === null) { return [] }
     const record = sourceRecords.get(output)
     if (!record) { return [] }
-    let locations = locate(record, undefined)
+    let locations = record.top ??= locate(record, undefined)
     let value: unknown = output
     for (const key of path) {
+      // the locations below a list of locations are memoized: each list belongs to one position below a recorded output
+      let byKey = steps.get(locations)
+      const known = byKey?.get(key)
       const child = typeof value === "object" && value !== null && hasOwn(value, String(key)) ? (value as Record<string | number, unknown>)[key] : undefined
-      const own = typeof child === "object" && child !== null ? sourceRecords.get(child) : undefined
-      const found = below(locations, key, child)
-      locations = own ? locate(own, found) : found
+      if (known) {
+        locations = known
+      } else {
+        const own = typeof child === "object" && child !== null ? sourceRecords.get(child) : undefined
+        const found = below(locations, key, child)
+        const next = own ? locate(own, found) : found
+        if (!byKey) { steps.set(locations, byKey = new Map()) }
+        byKey.set(key, next)
+        locations = next
+      }
       value = child
     }
-    return locations.map(({ document, path, via, target }) => {
-      const location: SourceLocation = { document, path }
+    const out: SourceLocation[] = []
+    for (const { anchor, record: owner, steps, via, target } of locations) {
+      const place = placeOf(anchor, owner)
+      if (!place) { continue }
+      const location: SourceLocation = { document: place.document, path: [...place.path, ...steps] }
       if (via) { location.via = via }
-      if (target) { location.target = target }
-      return location
-    })
+      const targetPlace = target ? placeOf(target, owner) : undefined
+      if (targetPlace) { location.target = [...targetPlace.path] }
+      out.push(location)
+    }
+    return out
   }
 
   return { merge: mergeWith, hook, needsMerge: (value) => needsMerge(value), sourcesOf }
