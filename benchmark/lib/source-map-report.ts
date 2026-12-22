@@ -115,7 +115,7 @@ export const renderSourceMap = (r: SourceMapResult, parity: ParityResult | undef
   // ---- lookups ----
   if (lookup.length) {
     lines.push("### Lookups", "")
-    lines.push("`sourcesOf` alone, on outputs merged (untimed) by fresh mergers. **First**: the first lookup of each merger that finds a location (with the lookups before it, usually none): it indexes the document of the call (the paths of its objects) and the records on the way. **Next**: every following lookup, in µs per lookup. **Again**: the same lookups once more (the per-position memo is warm). Medians of the repetitions of every process.", "")
+    lines.push("`sourcesOf` alone, on outputs merged (untimed) by fresh mergers. **First**: the first lookup of each merger that finds a location (with the lookups before it, usually none): it locates the records on the way. **Next**: every following lookup, in µs per lookup. **Again**: the same lookups once more (the records on the way and the places of their items are known). Medians of the repetitions of every process.", "")
     lines.push("| Workload | Lookups (~1 000) | First, ms (mergers) | Next, µs per lookup | Again, µs | Lookups (every path) | First, ms | Next, µs per lookup | Again, µs |")
     lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for (const { name } of r.workloads) {

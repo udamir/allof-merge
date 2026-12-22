@@ -410,32 +410,60 @@ interface Collected {
   unmergeable: { message: string, ref: string }[] // $refs to schemas in a format that is not JSON Schema (kept)
   limited?: InlinedTarget & { budget: boolean } // a target already inlined maxRefExpansion times, or the expansion
                                                 // budget is spent (collecting stopped)
-  hops?: number[]                // sourceMap: how each item is reached (HOP_*), parallel to `items`
-  refTargets?: (object | undefined)[] // sourceMap: the last $ref target on the way to each item
+  source?: SourceCall             // sourceMap: the call that merged the node (set when the output is recorded)
   written?: Written[]            // keepSourceOrder: every key of every item, in the order the source writes them
   interleaved?: boolean          // keepSourceOrder: the keys of an item are placed among the parts of another object
 }
 
-// sourceMap: the values a merged output is merged from, how each is reached, and where they are looked up
+// sourceMap: what a lookup needs of the call that merged a node: the value passed to merge (a part written in it is
+// located in it), the index of the call's source (a $ref target is located in the source), and the merged node with
+// its path in the clone (the path of the node in the value, unless the node is inside inlined content)
+interface SourceCall {
+  value: unknown
+  index: ResolutionIndex
+  node: unknown
+  at: JsonPath
+}
+
+// sourceMap: the values a merged output is merged from (a Collected, or the value of a call whose root is not merged)
 interface SourceRecord {
   items: unknown[]
-  hops: number[]
-  refTargets: (object | undefined)[]
-  index: ResolutionIndex         // the index of the call that merged the output
-  value: unknown                 // the value of that call (parts that are not in its source are located in it)
-  located?: { location: Location, inherit: boolean }[] // the items located (on first lookup)
-  top?: Location[]               // the locations of the output itself (on first lookup)
+  source?: SourceCall
+}
+
+// sourceMap: how an input value is reached from another one: a member of its allOf (or of a oneOf / anyOf the merge
+// distributed), at `index` of `key`
+interface MemberLink {
+  parent: object
+  key: string
+  index: number
+}
+
+// sourceMap: the steps from the anchor of a location, as a list linked from the last step (built into a path only for
+// the locations a lookup returns)
+interface Step {
+  up: Step | undefined
+  key: string | number
 }
 
 // sourceMap: a location while a path is walked: the value there, the input value it is found below (`anchor`, placed
-// in the document of `record`) and the steps from it; paths are built only for the locations a lookup returns
+// through the call of `record`) and the steps from it
+interface Place {
+  document: unknown
+  path: JsonPath
+}
+
+// sourceMap: the most links followed to place one value (a chain of allOf members and $ref targets)
+const MAX_LINK_DEPTH = 64
+
+// sourcesOf of a merger without the option
+const NO_SOURCES = (): SourceLocation[] => []
+
 interface Location {
   node: unknown
   anchor: object
   record: SourceRecord
-  steps: JsonPath
-  via?: "$ref" | "allOf"
-  target?: object                // the last $ref target on the way (an input value)
+  steps: Step | undefined
 }
 
 // keepSourceOrder: where a part of a merged node is written. A number: a part of its own at that key position of the
@@ -566,16 +594,7 @@ interface Work {
                            // branch distributed by mergeCombinarySibling): its target keeps its annotations
   place?: OrderPart        // keepSourceOrder: the part the item's keys are placed in
   src?: object             // keepSourceOrder: the object whose key order places the item's keys (default: the item)
-  hop?: number             // sourceMap: how the item is reached from the node (HOP_*)
-  refTarget?: object       // sourceMap: the last $ref target on the way to the item
 }
-
-// sourceMap: how an item of a merged node is reached from the node: as the node's own content, or as a value of the
-// position of the node (the members of an engine-made allOf), both read like the value found there; through an allOf
-// member; through a $ref target
-const HOP_INHERIT = 0
-const HOP_ALLOF = 1
-const HOP_REF = 2
 
 // identity keywords: only the merged node's own survive; those of $ref-inlined items would duplicate ids/anchors
 const IDENTITY_KEYS = ["$id", "id", "$anchor", "$dynamicAnchor", "$schema", "$vocabulary"]
@@ -819,16 +838,22 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
 
   // ---- source map (sourceMap: true) ----
   // merged output -> the values it is merged from (allOf items, $ref targets, the node's own content; copies made for
-  // the merge are mapped back through identityOrigin / derivedFrom when read) and the index of the call that merged it.
-  // Only the outputs of merged nodes are recorded: every other output value is found below its parent's sources by key
-  const sourceRecords = new LazyWeakMap<object, SourceRecord>()
+  // the merge are mapped back through identityOrigin / derivedFrom when read) and the call that merged it. Only the
+  // outputs of merged nodes are recorded: every other output value is found below its parent's sources by key
+  const sourceRecords = mapSources ? new LazyWeakMap<object, SourceRecord>() : undefined
   // object the merge made from parts of the input (a node's sibling content, a $ref's siblings, the rest of a node
-  // whose oneOf/anyOf siblings are distributed, an intersection) -> the values it was made from
-  const derivedFrom = new LazyWeakMap<object, unknown[]>()
-  // the items of the node being visited, recorded as the sources of its output (set by visit, read by mappedVisit)
-  let pendingSources: Collected | undefined
-  // the value of the current merge call (parts of it that are not in the call's source are located in it)
+  // whose oneOf/anyOf siblings are distributed, an intersection) -> the value (or the values) it was made from
+  const derivedFrom = mapSources ? new LazyWeakMap<object, unknown>() : undefined
+  // $ref target -> the $ref it was reached through (located by its pointer, without indexing the document)
+  const refLinks = mapSources ? new LazyWeakMap<object, string>() : undefined
+  // allOf member (a distributed oneOf / anyOf branch) -> the value whose member it is
+  const memberLinks = mapSources ? new LazyWeakMap<object, MemberLink>() : undefined
+  // the value of the current merge call (a part written in it is located in it)
   let callValue: unknown
+
+  const linkMember = (member: unknown, parent: object, key: string, index: number) => {
+    if (typeof member === "object" && member !== null && !memberLinks!.has(member)) { memberLinks!.set(member, { parent, key, index }) }
+  }
 
   // keepSourceOrder: `{ allOf }` nodes the engine created -> where their members are written in the source, when that
   // is not the order of the members (which decides which value wins)
@@ -942,7 +967,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     if (!cached) {
       cached = splitNode(node)
       splitCache.set(node, cached)
-      if (mapSources && cached.hasSibling) { derivedFrom.set(cached.sibling, [node]) }
+      if (mapSources && cached.hasSibling) { derivedFrom!.set(cached.sibling, node) }
     }
     return cached
   }
@@ -960,7 +985,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       }
       cached = hasRest ? rest : null
       refRestCache.set(node, cached)
-      if (mapSources && cached) { derivedFrom.set(cached, [node]) }
+      if (mapSources && cached) { derivedFrom!.set(cached, node) }
     }
     return cached
   }
@@ -1515,8 +1540,11 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     }
     if (mapSources && result !== node) {
       // every branch is `{ allOf: [the node without its oneOf/anyOf, branch] }`
-      for (const branch of (result as Record<string, any>)[combinaryKey] as { allOf: unknown[] }[]) {
-        if (isPlainObject(branch.allOf[0])) { derivedFrom.set(branch.allOf[0], [node]) }
+      const branches = (result as Record<string, any>)[combinaryKey] as { allOf: unknown[] }[]
+      for (let i = 0; i < branches.length; i++) {
+        const { allOf } = branches[i]
+        if (isPlainObject(allOf[0])) { derivedFrom!.set(allOf[0], node) }
+        linkMember(allOf[allOf.length - 1], node, combinaryKey, i)
       }
     }
     if (dropInherited && result !== node) {
@@ -1680,9 +1708,6 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     const unmergeable: Collected["unmergeable"] = []
     const work: Work[] = []
     let limited: Collected["limited"]
-    // sourceMap: parallel to `out`
-    const hops: number[] | undefined = mapSources ? [] : undefined
-    const refTargets: (object | undefined)[] | undefined = mapSources ? [] : undefined
 
     // weight of the targets collected so far (committed only when the node is merged)
     let pending = 0
@@ -1703,11 +1728,10 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
 
     const run = () => {
       while (work.length) {
-        const { item, nodeLevel, chain, origin, via, inlined, inherited, resolution, place, src, hop, refTarget } = work.pop() as Work
+        const { item, nodeLevel, chain, origin, via, inlined, inherited, resolution, place, src } = work.pop() as Work
         if (item === false) {
           if (place) { place.items.push({ index: out.length, source: undefined }) }
           out.push(false)
-          if (hops) { hops.push(hop as number); refTargets!.push(refTarget) }
           continue
         }
         if (!isPlainObject(item)) {
@@ -1728,7 +1752,6 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
           broken.push({ ref: typeof item.$ref === "string" ? item.$ref : String(item.$ref), code: "broken-ref" })
           if (place) { place.items.push({ index: out.length, source: undefined }) }
           out.push(origin ?? item)
-          if (hops) { hops.push(hop as number); refTargets!.push(refTarget) }
           continue
         }
 
@@ -1741,8 +1764,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
             broken.push({ ref: item.$ref, code })
             if (place) { place.items.push({ index: out.length, source: undefined }) }
             out.push(origin ?? item)
-            if (hops) { hops.push(hop as number); refTargets!.push(refTarget) }
-            continue
+              continue
           }
           if (c.asyncApi3) {
             // AsyncAPI 3.x Multi Format Schema Object: the inner schema of an AsyncAPI / JSON Schema format is inlined,
@@ -1755,7 +1777,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
               fragments.push({ $ref: (origin ?? item).$ref })
               unmergeable.push({ message: unwrapped.message, ref: (origin ?? item).$ref })
               const rest = refRest(item)
-              if (rest) { work.push({ item: rest, nodeLevel, inlined, inherited, place, src: place ? src ?? item : undefined, hop, refTarget }) }
+              if (rest) { work.push({ item: rest, nodeLevel, inlined, inherited, place, src: place ? src ?? item : undefined }) }
               continue
             }
             target = unwrapped.schema
@@ -1763,11 +1785,12 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
           const rest = refRest(item)
           // keepSourceOrder: the sibling content stays in the item's part (its keys are placed by the item's key order),
           // the target is a part written where the item writes its $ref
-          if (rest) { work.push({ item: rest, nodeLevel, inlined, inherited, place, src: place ? src ?? item : undefined, hop, refTarget }) }
+          if (rest) { work.push({ item: rest, nodeLevel, inlined, inherited, place, src: place ? src ?? item : undefined }) }
           const followed = chain ?? new Set<object>()
           followed.add(item)
           const targetPlace = place ? partOf(place, positionIn(src ?? item, "$ref"), 0) : undefined
-          work.push({ item: target, nodeLevel: false, chain: followed, origin: origin ?? (item as RefOrigin), via: item.$ref, inlined: true, inherited: resolution ? inherited : true, resolution, place: targetPlace, hop: HOP_REF, refTarget: target as object })
+          work.push({ item: target, nodeLevel: false, chain: followed, origin: origin ?? (item as RefOrigin), via: item.$ref, inlined: true, inherited: resolution ? inherited : true, resolution, place: targetPlace })
+          if (mapSources && typeof target === "object" && target !== null) { refLinks!.set(target, item.$ref) }
           continue
         }
 
@@ -1775,7 +1798,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
           if (via && !inline(item, via)) { break }
           const parts = split(item)
           if (!parts.allOf) { malformed.push(item.allOf) }
-          if (parts.hasSibling) { work.push({ item: parts.sibling, nodeLevel, inlined, inherited, place, src: place ? src ?? item : undefined, hop, refTarget }) }
+          if (parts.hasSibling) { work.push({ item: parts.sibling, nodeLevel, inlined, inherited, place, src: place ? src ?? item : undefined }) }
           if (parts.allOf) {
             // the components of a oneOf/anyOf product branch are branches themselves: a $ref component keeps its target's
             // annotations
@@ -1786,7 +1809,8 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
             const at = place && !nested ? positionIn(src ?? item, "allOf") : 0
             for (let i = parts.allOf.length - 1; i >= 0; i--) {
               const member = place ? placed(place, nested ? nested[i] : at, i) : undefined
-              work.push({ item: parts.allOf[i], nodeLevel: false, inlined, inherited, resolution: components, place: member?.place, src: member?.src, hop: HOP_ALLOF, refTarget })
+              work.push({ item: parts.allOf[i], nodeLevel: false, inlined, inherited, resolution: components, place: member?.place, src: member?.src })
+              if (mapSources) { linkMember(parts.allOf[i], item, "allOf", i) }
             }
           }
           continue
@@ -1800,25 +1824,25 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
         if (empty || (via && !inline(item, via))) { continue }
         if (place) { place.items.push({ index: out.length, source: src }) }
         out.push(inherited ? withoutInherited(item) : inlined ? withoutIdentity(item) : item)
-        if (hops) { hops.push(hop as number); refTargets!.push(refTarget) }
       }
     }
 
-    // the members of a written allOf are reached through it; those of an engine-made one are values of the node's position
-    const memberHop = hops && !c.fresh.has(node) && hasOwn(node, "allOf") ? HOP_ALLOF : HOP_INHERIT
+    // the members of a written allOf are found below the node (those of an engine-made one are found by themselves)
+    const written = mapSources && !c.fresh.has(node) && hasOwn(node, "allOf")
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i]
       const member = root ? placed(root, order!.placements[i], i) : undefined
-      work.push({ item, nodeLevel: false, resolution: ownItem === true || (ownItem !== undefined && ownItem === item), place: member?.place, src: member?.src, hop: memberHop })
+      work.push({ item, nodeLevel: false, resolution: ownItem === true || (ownItem !== undefined && ownItem === item), place: member?.place, src: member?.src })
+      if (written) { linkMember(item, node, "allOf", i) }
     }
     run()
     const withoutSibling = out.length
     // the sibling content is one more item (a $ref sibling is resolved like any other item)
     if (sibling && !limited) {
-      work.push({ item: sibling, nodeLevel: true, place: root, src: order?.sibling, hop: HOP_INHERIT })
+      work.push({ item: sibling, nodeLevel: true, place: root, src: order?.sibling })
       run()
     }
-    return { items: out, broken, unevaluated, withoutSibling, fragments, targets, malformed, unmergeable, limited, hops, refTargets, ...(root && writtenOrder(root, out)) }
+    return { items: out, broken, unevaluated, withoutSibling, fragments, targets, malformed, unmergeable, limited, source: undefined, ...(root && writtenOrder(root, out)) }
   }
 
   const commitTargets = (c: CallState, frame: Frame, targets: InlinedTarget[]) => {
@@ -2119,18 +2143,24 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       if (doneGet(c.done, single, rules) !== NOT_DONE) {
         let output = doneGet(c.done, single, rules)
         if (!share(c, output, frame, ctx)) { return }
-        if (mapSources) { pendingSources = collected }
         replayOutput(c, output, ctx, node)
         commitTargets(c, frame, collected.targets)
         // a copy is its own instance (relink replaces it by identity, never the location it was shared from)
         if (frame.site && typeof output === "object" && output !== null) { output = safeClone(output) }
         safeSet(state.node, nodeKey, output)
+        if (mapSources) { recordSources(output, collected, sourceCall(c, node, ctx)) }
         return { done: true }
       }
       commitTargets(c, frame, collected.targets)
-      if (mapSources) { pendingSources = collected }
+      const singleCall = mapSources ? sourceCall(c, node, ctx) : undefined
       // the single item gets the simplifications of a merged node too (merge is idempotent)
-      return { value: single, exitHook: () => simplifyMerged(c, frame, state.node, nodeKey, rules, report) }
+      return {
+        value: single,
+        exitHook: () => {
+          simplifyMerged(c, frame, state.node, nodeKey, rules, report)
+          if (singleCall) { recordSources(state.node[nodeKey], collected, singleCall) }
+        },
+      }
     }
 
     let memoKey: object[] = fragments.length ? [...schemas, FRAGMENT_MARK, ...fragments] : schemas
@@ -2144,10 +2174,10 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     if (entry) {
       if (entry.done) {
         if (!share(c, entry.node, frame, ctx)) { return }
-        if (mapSources) { pendingSources = collected }
         replay(c, entry.issues, ctx, node)
         const output = frame.site && typeof entry.node === "object" && entry.node !== null ? safeClone(entry.node) : entry.node
         safeSet(state.node, nodeKey, output)
+        if (mapSources) { recordSources(output, collected, sourceCall(c, node, ctx)) }
         return { done: true }
       }
       // the same conjunction is being merged higher up the current path: reference the source location of the
@@ -2201,10 +2231,10 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
         safeSet(merged, "allOf", settings.dedupeFragments ? dedupeValues(allOf) : allOf)
       }
       result = merged
-      if (mapSources && isPlainObject(merged)) { derivedFrom.set(merged, schemas) }
+      if (mapSources && isPlainObject(merged)) { derivedFrom!.set(merged, schemas) }
     }
     // (kept fragments alone are found below the node's own sources)
-    if (mapSources && schemas.length) { pendingSources = collected }
+    const mergedCall = mapSources && schemas.length ? sourceCall(c, node, ctx) : undefined
 
     if (mergeCombinary && isPlainObject(result)) {
       if (isAnyOfNode(result) && rules["/anyOf"]) {
@@ -2229,6 +2259,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
         created.done = true
         created.frame = undefined
         inProgress.delete(created)
+        if (mergedCall) { recordSources(state.node[nodeKey], collected, mergedCall) }
       }
     }
   }
@@ -2443,35 +2474,20 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     reportCopies()
   }
 
+  // the call that merges a node, for its record
+  const sourceCall = (c: CallState, node: unknown, ctx: { path: JsonPath }): SourceCall => ({ value: callValue, index: c.index, node, at: ctx.path })
+
   // records the output of a merged node with the items it is merged from (when it is written: at once for a shared
-  // output, after the subtree, and its simplifications, for a new one)
-  const recordSources = (output: unknown, record: SourceRecord) => {
-    if (typeof output === "object" && output !== null && !sourceRecords.has(output)) { sourceRecords.set(output, record) }
+  // output, after the subtree, and its simplifications, for a new one); a shared output keeps its first record
+  const recordSources = (output: unknown, record: SourceRecord, source: SourceCall) => {
+    if (!record.items.length || typeof output !== "object" || output === null || sourceRecords!.has(output)) { return }
+    record.source = source
+    sourceRecords!.set(output, record)
   }
-
-  const mappedVisit: SyncCloneHook<{}> = (ctx) => {
-    pendingSources = undefined
-    const response = visit(ctx)
-    // (set by visit: the assignment above does not narrow it)
-    const collected = pendingSources as Collected | undefined
-    if (!collected || !collected.items.length || !response) { return response }
-    pendingSources = undefined
-    const holder = ctx.state.node as Record<string | number, unknown>
-    const at = cloneKey(ctx.key)
-    const record: SourceRecord = { items: collected.items, hops: collected.hops!, refTargets: collected.refTargets!, index: call.index, value: callValue }
-    if (response.done) {
-      recordSources(holder[at], record)
-      return response
-    }
-    const previous = response.exitHook
-    return { ...response, exitHook: () => { previous?.(); recordSources(holder[at], record) } }
-  }
-
-  const visitNode = mapSources ? mappedVisit : visit
 
   // the raw hook: a whole-document clone relinks its link copies when the root is finished
   const hook: SyncCloneHook<{}> = (ctx) => {
-    const response = visitNode(ctx)
+    const response = visit(ctx)
     if (ctx.key !== undefined || !call.wholeDocument) { return response }
     const c = call
     const holder = ctx.state.node as Record<string | number, unknown>
@@ -2571,7 +2587,7 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       completed = true
       if (options.freezeOutput) { result = deepFreeze(result) }
       // the output of the call is merged from the value (unless it is the output of a merged node)
-      if (mapSources) { recordSources(result, { items: [value], hops: [HOP_INHERIT], refTargets: [undefined], index: call.index, value }) }
+      if (mapSources) { recordSources(result, { items: [value] }, { value, index: call.index, node: value, at: [] }) }
       if (!wholeDocument) { cacheResult(configuredSource, value, rules, result, call.issues) }
       return result
     } finally {
@@ -2594,41 +2610,86 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     }
   }
 
-  // ---- source map lookup ----
+  // ---- source map lookup (built only with the option) ----
+  const createSourcesOf = (records: LazyWeakMap<object, SourceRecord>, derived: LazyWeakMap<object, unknown>, refs: LazyWeakMap<object, string>, links: LazyWeakMap<object, MemberLink>): Merger["sourcesOf"] => {
 
-  const NO_STEPS: JsonPath = []
-
-  // the location of an input value in the document of a record: the call's source, else the call's value (memoized
-  // per index: the first lookup indexes the whole document)
-  const places = new WeakMap<ResolutionIndex, WeakMap<object, { document: unknown, path: JsonPath } | null>>()
-  const placeOf = (item: object, record: SourceRecord): { document: unknown, path: JsonPath } | undefined => {
-    let known = places.get(record.index)
-    if (!known) { places.set(record.index, known = new WeakMap()) }
-    const cached = known.get(item)
-    if (cached !== undefined) { return cached ?? undefined }
-    let place: { document: unknown, path: JsonPath } | null = null
-    const path = record.index.pathOf(item)
-    if (path !== undefined) {
-      place = { document: record.index.source, path }
-    } else if (record.value !== record.index.source && typeof record.value === "object" && record.value !== null) {
-      const inValue = indexFor(record.value).pathOf(item)
-      if (inValue !== undefined) { place = { document: record.value, path: inValue } }
+    // the value at `path` of `document` (own members only), or undefined
+    const valueAt = (document: unknown, path: readonly (string | number)[]): unknown => {
+      let value = document
+      for (let i = 0; i < path.length; i++) {
+        if (typeof value !== "object" || value === null) { return undefined }
+        const key = Array.isArray(value) ? Number(path[i]) : path[i]
+        if (!hasOwn(value, String(key))) { return undefined }
+        value = (value as Record<string | number, unknown>)[key]
+      }
+      return value
     }
-    known.set(item, place)
-    return place ?? undefined
-  }
 
-  const VIA = [undefined, "allOf", "$ref"] as const
+    // the location of the target of a $ref in the call's source, from its pointer (undefined for an anchor, an external
+    // ref or a pointer that runs through another $ref)
+    const refPlace = (target: object, ref: string, source: SourceCall): Place | undefined => {
+      const { filePath, pointer } = parseRef(ref)
+      if (filePath || isAnchorPointer(pointer)) { return undefined }
+      const document = source.index.source
+      const segments = parsePointer(pointer)
+      const path: JsonPath = []
+      let value = document
+      for (let i = 0; i < segments.length; i++) {
+        if (typeof value !== "object" || value === null) { return undefined }
+        const key = Array.isArray(value) ? Number(segments[i]) : segments[i]
+        if (!hasOwn(value, String(key))) { return undefined }
+        value = (value as Record<string | number, unknown>)[key]
+        path.push(key)
+      }
+      return value === target ? { document, path } : undefined
+    }
 
-  // the input values the items of a record stand for (copies the merge made mapped back), with how they are reached
-  // (built once per record); `inherit`: reached like the value at the node's position
-  const located = (record: SourceRecord): { location: Location, inherit: boolean }[] => {
-    if (record.located) { return record.located }
-    const out: { location: Location, inherit: boolean }[] = []
-    const seen = new Set<object>()
-    const { items, hops, refTargets } = record
-    for (let i = 0; i < items.length; i++) {
-      const stack: unknown[] = [items[i]]
+    // the location of an input value: below the value it is linked from (an allOf member, a $ref target), the merged node
+    // at its path in the call's value, or found in the call's value or source by an index (the last resort: it indexes
+    // the whole document once). Memoized per call value
+    let places: WeakMap<object, WeakMap<object, Place | null>> | undefined
+    const placeOf = (item: object, source: SourceCall, depth = 0): Place | undefined => {
+      const memoKey = typeof source.value === "object" && source.value !== null ? source.value : source.index
+      places ??= new WeakMap()
+      let known = places.get(memoKey)
+      if (!known) { places.set(memoKey, known = new WeakMap()) }
+      const cached = known.get(item)
+      if (cached !== undefined) { return cached ?? undefined }
+      let place: Place | undefined
+      if (item === source.value) {
+        place = { document: source.value, path: [] }
+      } else if (item === source.node && valueAt(source.value, source.at) === item) {
+        place = { document: source.value, path: [...source.at] }
+      }
+      const link = place || depth > MAX_LINK_DEPTH ? undefined : links.get(item)
+      if (link) {
+        const parent = placeOf(link.parent, source, depth + 1)
+        if (parent) { place = { document: parent.document, path: [...parent.path, link.key, link.index] } }
+      }
+      const ref = place ? undefined : refs.get(item)
+      if (ref !== undefined) { place = refPlace(item, ref, source) }
+      if (!place && typeof source.value === "object" && source.value !== null) {
+        const inValue = indexFor(source.value).pathOf(item)
+        if (inValue !== undefined) { place = { document: source.value, path: inValue } }
+      }
+      if (!place && source.index.source !== source.value) {
+        const inSource = source.index.pathOf(item)
+        if (inSource !== undefined) { place = { document: source.index.source, path: inSource } }
+      }
+      known.set(item, place ?? null)
+      return place
+    }
+
+    // the input values the items of a record stand for (copies the merge made mapped back), built once per record
+    let locatedCache: WeakMap<SourceRecord, Location[]> | undefined
+    const located = (record: SourceRecord): Location[] => {
+      locatedCache ??= new WeakMap()
+      const cached = locatedCache.get(record)
+      if (cached) { return cached }
+      const out: Location[] = []
+      const seen = new Set<object>()
+      const stack: unknown[] = []
+      for (let i = record.items.length - 1; i >= 0; i--) { stack.push(record.items[i]) }
       while (stack.length) {
         const item = stack.pop()
         if (typeof item !== "object" || item === null || seen.has(item)) { continue }
@@ -2638,113 +2699,105 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
           stack.push(original)
           continue
         }
-        const parts = derivedFrom.get(item)
-        if (parts) {
+        const parts = derived.get(item)
+        if (Array.isArray(parts)) {
           for (let j = parts.length - 1; j >= 0; j--) { stack.push(parts[j]) }
           continue
         }
-        const location: Location = { node: item, anchor: item, record, steps: NO_STEPS }
-        const inherit = hops[i] === HOP_INHERIT
-        if (!inherit) {
-          location.via = VIA[hops[i]]
-          if (refTargets[i]) { location.target = refTargets[i] }
+        if (parts !== undefined) {
+          stack.push(parts)
+          continue
         }
-        out.push({ location, inherit })
+        out.push({ node: item, anchor: item, record, steps: undefined })
       }
+      locatedCache.set(record, out)
+      return out
     }
-    record.located = out
-    return out
-  }
 
-  // the locations of a record's items; an item reached like the value at the node's position takes the way of that
-  // value (`here`, its locations)
-  const locate = (record: SourceRecord, here: Location[] | undefined): Location[] => {
-    const list = located(record)
-    const out: Location[] = []
-    for (const { location, inherit } of list) {
-      const found = inherit ? here?.find((candidate) => candidate.node === location.node) : undefined
-      if (!found || (!found.via && !found.target)) {
-        out.push(location)
-        continue
+    // the index of the member of a source list that holds `value` (the member at `key` when it is equal, else the first
+    // equal one; a list read alone keeps the position)
+    const memberIndex = (list: unknown[], key: string | number, value: unknown, alone: boolean): number => {
+      const at = typeof key === "number" ? key : Number(key)
+      const inRange = Number.isInteger(at) && at >= 0 && at < list.length
+      if (inRange && deepEqual(list[at], value)) { return at }
+      for (let i = 0; i < list.length; i++) {
+        if (deepEqual(list[i], value)) { return i }
       }
-      out.push({ ...location, via: found.via, target: found.target })
+      return alone && inRange ? at : -1
     }
-    return out
-  }
 
-  // the index of the member of a source list that holds `value` (the member at `key` when it is equal, else the first
-  // equal one; a list read alone keeps the position)
-  const memberIndex = (list: unknown[], key: string | number, value: unknown, alone: boolean): number => {
-    const at = typeof key === "number" ? key : Number(key)
-    const inRange = Number.isInteger(at) && at >= 0 && at < list.length
-    if (inRange && deepEqual(list[at], value)) { return at }
-    for (let i = 0; i < list.length; i++) {
-      if (deepEqual(list[i], value)) { return i }
-    }
-    return alone && inRange ? at : -1
-  }
-
-  // the locations of the value `child` at `key` below `from` (the locations of its parent)
-  const below = (from: Location[], key: string | number, child: unknown): Location[] => {
-    const out: Location[] = []
-    for (const location of from) {
-      const { node } = location
-      let step: string | number
-      if (Array.isArray(node)) {
-        step = memberIndex(node, key, child, from.length === 1)
-        if (step < 0) { continue }
-      } else if (isPlainObject(node) && hasOwn(node, String(key))) {
-        step = key
-      } else {
-        continue
+    // the locations of the value `child` at `key` below `from` (the locations of its parent)
+    const below = (from: Location[], key: string | number, child: unknown): Location[] => {
+      const out: Location[] = []
+      for (const location of from) {
+        const { node } = location
+        let step: string | number
+        if (Array.isArray(node)) {
+          step = memberIndex(node, key, child, from.length === 1)
+          if (step < 0) { continue }
+        } else if (isPlainObject(node) && hasOwn(node, String(key))) {
+          step = key
+        } else {
+          continue
+        }
+        out.push({ node: (node as Record<string | number, unknown>)[step], anchor: location.anchor, record: location.record, steps: { up: location.steps, key: step } })
       }
-      out.push({ ...location, node: (node as Record<string | number, unknown>)[step], steps: [...location.steps, step] })
+      // a value one of several sources writes as it is (the last title, the tightest bound) comes from those sources
+      if (out.length > 1 && (typeof child !== "object" || child === null)) {
+        const equal = out.filter((location) => location.node === child)
+        if (equal.length) { return equal }
+      }
+      return out
     }
-    // a value one of several sources writes as it is (the last title, the tightest bound) comes from those sources
-    if (out.length > 1 && (typeof child !== "object" || child === null)) {
-      const equal = out.filter((location) => location.node === child)
-      if (equal.length) { return equal }
+
+    // the locations of a record's items, each taken from the way to the record when an item is the value found there (no
+    // own placement needed: the items of a node the merge made from the values at one key, a shared output)
+    const reached = (items: Location[], found: Location[]): Location[] => {
+      if (!found.length) { return items }
+      let out: Location[] | undefined
+      for (let i = 0; i < items.length; i++) {
+        const match = found.find((location) => location.node === items[i].node)
+        if (match) {
+          out ??= items.slice()
+          out[i] = match
+        }
+      }
+      return out ?? items
     }
-    return out
-  }
 
-  const steps = new WeakMap<Location[], Map<string | number, Location[]>>()
-
-  const sourcesOf = (output: unknown, path: JsonPath = []): SourceLocation[] => {
-    if (typeof output !== "object" || output === null) { return [] }
-    const record = sourceRecords.get(output)
-    if (!record) { return [] }
-    let locations = record.top ??= locate(record, undefined)
-    let value: unknown = output
-    for (const key of path) {
-      // the locations below a list of locations are memoized: each list belongs to one position below a recorded output
-      let byKey = steps.get(locations)
-      const known = byKey?.get(key)
-      const child = typeof value === "object" && value !== null && hasOwn(value, String(key)) ? (value as Record<string | number, unknown>)[key] : undefined
-      if (known) {
-        locations = known
-      } else {
-        const own = typeof child === "object" && child !== null ? sourceRecords.get(child) : undefined
+    const sourcesOf = (output: unknown, path: JsonPath = []): SourceLocation[] => {
+      if (typeof output !== "object" || output === null) { return [] }
+      const record = records.get(output)
+      if (!record) { return [] }
+      let locations = located(record)
+      let value: unknown = output
+      for (const key of path) {
+        if (!locations.length) { return [] }
+        const child = typeof value === "object" && value !== null && hasOwn(value, String(key)) ? (value as Record<string | number, unknown>)[key] : undefined
+        const own = typeof child === "object" && child !== null ? records.get(child) : undefined
         const found = below(locations, key, child)
-        const next = own ? locate(own, found) : found
-        if (!byKey) { steps.set(locations, byKey = new Map()) }
-        byKey.set(key, next)
-        locations = next
+        locations = own ? reached(located(own), found) : found
+        value = child
       }
-      value = child
+      const out: SourceLocation[] = []
+      for (const { anchor, record: owner, steps } of locations) {
+        const place = owner.source ? placeOf(anchor, owner.source) : undefined
+        if (!place) { continue }
+        let length = 0
+        for (let step = steps; step; step = step.up) { length++ }
+        const full = new Array<string | number>(place.path.length + length)
+        for (let i = 0; i < place.path.length; i++) { full[i] = place.path[i] }
+        let i = full.length
+        for (let step = steps; step; step = step.up) { full[--i] = step.key }
+        out.push({ document: place.document, path: full })
+      }
+      return out
     }
-    const out: SourceLocation[] = []
-    for (const { anchor, record: owner, steps, via, target } of locations) {
-      const place = placeOf(anchor, owner)
-      if (!place) { continue }
-      const location: SourceLocation = { document: place.document, path: [...place.path, ...steps] }
-      if (via) { location.via = via }
-      const targetPlace = target ? placeOf(target, owner) : undefined
-      if (targetPlace) { location.target = [...targetPlace.path] }
-      out.push(location)
-    }
-    return out
+
+    return sourcesOf
   }
+
+  const sourcesOf = mapSources ? createSourcesOf(sourceRecords!, derivedFrom!, refLinks!, memberLinks!) : NO_SOURCES
 
   return { merge: mergeWith, hook, needsMerge: (value) => needsMerge(value), sourcesOf }
 }

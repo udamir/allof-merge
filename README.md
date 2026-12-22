@@ -108,20 +108,17 @@ const result = merger.merge(doc)
 const pet = result.components.schemas.Pet
 
 merger.sourcesOf(pet, ["properties", "id"])
-// [{ document: doc, path: ["components", "schemas", "Base", "properties", "id"],
-//    via: "$ref", target: ["components", "schemas", "Base"] }]
+// [{ document: doc, path: ["components", "schemas", "Base", "properties", "id"] }]
 merger.sourcesOf(pet, ["required", 1])
-// [{ document: doc, path: ["components", "schemas", "Pet", "allOf", 1, "required", 0], via: "allOf" }]
+// [{ document: doc, path: ["components", "schemas", "Pet", "allOf", 1, "required", 0] }]
 ```
 
 | Field | Description |
 |---|---|
-| `document` | The document `path` is in: the call's `source`, or the merged value for a part the source does not contain |
-| `path` | Where the input value is written |
-| `via` | How it is reached last from the merged schema: `"$ref"` (a `$ref` target), `"allOf"` (an `allOf` member), absent (written in the schema itself) |
-| `target` | The path of the last `$ref` target on the way |
+| `document` | The input the value is written in: the value passed to `merge` for a part written in it, the call's `source` for a part reached through a `$ref` (one object for a whole-document merge) |
+| `path` | Where the value is written in `document`, array indexes as numbers |
 
-A value written by several parts has several locations (a property declared in two members, a `required` name written twice); a value one part writes as it is (the winning `title`, the tightest bound) has that part's location; a value no part writes (computed by the merge) has none.
+A value written by several parts has several locations (a property declared in two members, a `required` name written twice); a value one part writes as it is (the winning `title`, the tightest bound) has that part's location; a value no part writes (computed by the merge) has none. An output that one merger returns for several calls (the same conjunction) is located through the call that merged it first. Without the option nothing is recorded and `sourcesOf` returns `[]`.
 
 `merger.hook` (also `allOfResolverHook(options)`) is the same merge as a [json-crawl](https://github.com/udamir/json-crawl) clone hook, for combining it with your own hooks: `syncClone(doc, [merger.hook, myHook], { rules: jsonSchemaMergeRules(), circular: false })`. The hook merges only where the `rules` passed to `syncClone` mark a schema location, and `circular: false` is required.
 

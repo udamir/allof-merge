@@ -93,16 +93,12 @@ export interface Merger {
 
 // a location of an input value that a merged value comes from
 export interface SourceLocation {
-  // the document of the merge call that created the value: its `source`, or the merged value itself for a part that
-  // is not in the source (a value passed to `merge` that the source does not contain)
+  // the input the value is written in: the value passed to `merge` for a part written in it, the call's `source` for a
+  // part reached through a `$ref` (the same object for a whole-document merge). An output shared by several calls of
+  // one merger (the same conjunction) is located through the call that merged it first
   document: unknown
   // the path of the input value in `document`
   path: JsonPath
-  // how the input value is reached last from the merged node it belongs to: through a `$ref` target, through an
-  // `allOf` member; absent: written in the node itself (or below it)
-  via?: "$ref" | "allOf"
-  // the path in `document` of the last `$ref` target on the way
-  target?: JsonPath
 }
 
 export interface RefNode {

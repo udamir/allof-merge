@@ -200,15 +200,15 @@ describe("source map", () => {
     expect(sources(merger, output, ["properties", "foo", "type"])).toEqual([s("type")])
   })
 
-  it("maps a value of a merge with a separate source document", () => {
+  it("maps a value of a merge with a separate source document: written parts in the value, $ref targets in the source", () => {
     const source = { definitions: { A: { type: "object", properties: { x: { type: "string" } } } }, root: { allOf: [{ $ref: "#/definitions/A" }, { required: ["x"] }] } }
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(source.root, { source })
-    expect(sources(merger, output, ["properties", "x", "type"])).toEqual([s("definitions", "A", "properties", "x", "type")])
-    expect(sources(merger, output, ["required", 0])).toEqual([s("root", "allOf", 1, "required", 0)])
+    expect(merger.sourcesOf(output, ["properties", "x", "type"])).toEqual([{ document: source, path: s("definitions", "A", "properties", "x", "type") }])
+    expect(merger.sourcesOf(output, ["required", 0])).toEqual([{ document: source.root, path: s("allOf", 1, "required", 0) }])
     // a repeated call returns the cached output, mapped the same way
     expect(merger.merge(source.root, { source })).toBe(output)
-    expect(sources(merger, output, ["required", 0])).toEqual([s("root", "allOf", 1, "required", 0)])
+    expect(sources(merger, output, ["required", 0])).toEqual([s("allOf", 1, "required", 0)])
   })
 
   it("maps shared outputs (one $ref target merged at several places) to the target", () => {
@@ -239,6 +239,7 @@ describe("source map", () => {
   it("resolves every source path of whole documents", () => {
     for (const file of ["openapi30x.json", "openapi31x.json"]) {
       const doc = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "resources", file), "utf8"))
+      expect(JSON.stringify(createMerger({ sourceMap: true }).merge(doc))).toBe(JSON.stringify(merge(doc)))
       expectResolvable(doc)
       expectResolvable(doc, { mergeRefSibling: true, mergeCombinarySibling: true })
     }
@@ -249,7 +250,8 @@ describe("source map", () => {
     for (const { cases: list } of loadCorpus()) {
       for (const c of list) {
         const options = { ...c.options }
-        expect(createMerger({ ...options, sourceMap: true }).merge(c.schema), c.id).toEqual(merge(c.schema, options))
+        // the same output, keys in the same order
+        expect(JSON.stringify(createMerger({ ...options, sourceMap: true }).merge(c.schema)), c.id).toBe(JSON.stringify(merge(c.schema, options)))
         expectResolvable(c.schema, options)
         cases++
       }
@@ -257,7 +259,7 @@ describe("source map", () => {
     expect(cases).toBeGreaterThan(100)
   })
 
-  it("tells how each value is reached: a $ref target, an allOf member, or the node itself", () => {
+  it("maps the members of a $ref target and of nested allOf below the target", () => {
     const doc = {
       definitions: {
         Root: { properties: { id: { type: "string" } } },
@@ -270,20 +272,13 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(doc)
     const pet = output.properties.pet
-    expect(merger.sourcesOf(pet, ["properties", "id", "type"])).toEqual([
-      { document: doc, path: s("definitions", "Root", "properties", "id", "type"), via: "$ref", target: s("definitions", "Root") },
-    ])
-    // an allOf member of a $ref target: reached through the member last, inside the target
-    expect(merger.sourcesOf(pet, ["properties", "kind"])).toEqual([
-      { document: doc, path: s("definitions", "Base", "allOf", 1, "properties", "kind"), via: "allOf", target: s("definitions", "Base") },
-    ])
-    expect(merger.sourcesOf(pet, ["properties", "name"])).toEqual([
-      { document: doc, path: s("properties", "pet", "allOf", 1, "properties", "name"), via: "allOf" },
-    ])
+    expect(merger.sourcesOf(pet, ["properties", "id", "type"])).toEqual([{ document: doc, path: s("definitions", "Root", "properties", "id", "type") }])
+    expect(merger.sourcesOf(pet, ["properties", "kind"])).toEqual([{ document: doc, path: s("definitions", "Base", "allOf", 1, "properties", "kind") }])
+    expect(merger.sourcesOf(pet, ["properties", "name"])).toEqual([{ document: doc, path: s("properties", "pet", "allOf", 1, "properties", "name") }])
     expect(merger.sourcesOf(pet, ["title"])).toEqual([{ document: doc, path: s("properties", "pet", "title") }])
   })
 
-  it("keeps the way of a property merged from several items", () => {
+  it("lists every item of a property merged from several items", () => {
     const doc = {
       definitions: { Base: { properties: { a: { type: "string" } } } },
       allOf: [{ $ref: "#/definitions/Base" }, { properties: { a: { maxLength: 3 } } }],
@@ -291,12 +286,44 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output = merger.merge(doc)
     expect(merger.sourcesOf(output, ["properties", "a"])).toEqual([
-      { document: doc, path: s("definitions", "Base", "properties", "a"), via: "$ref", target: s("definitions", "Base") },
-      { document: doc, path: s("allOf", 1, "properties", "a"), via: "allOf" },
+      { document: doc, path: s("definitions", "Base", "properties", "a") },
+      { document: doc, path: s("allOf", 1, "properties", "a") },
     ])
-    expect(merger.sourcesOf(output, ["properties", "a", "type"])).toEqual([
-      { document: doc, path: s("definitions", "Base", "properties", "a", "type"), via: "$ref", target: s("definitions", "Base") },
-    ])
+    expect(merger.sourcesOf(output, ["properties", "a", "type"])).toEqual([{ document: doc, path: s("definitions", "Base", "properties", "a", "type") }])
+  })
+
+  it("gives the same locations in any lookup order, and a single location of a primitive holds that value", () => {
+    const files = ["openapi30x.json", "openapi31x.json"].map((file) => JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "resources", file), "utf8")))
+    for (const options of [{}, { mergeRefSibling: true, mergeCombinarySibling: true }]) {
+      for (const doc of files) {
+        const paths: JsonPath[] = []
+        walk(createMerger(options).merge(doc), (p) => { paths.push(p) })
+        const lookups = (order: JsonPath[]) => {
+          const merger = createMerger({ ...options, sourceMap: true })
+          const output = merger.merge(doc)
+          const result = new Map<string, string>()
+          for (const p of order) { result.set(JSON.stringify(p), JSON.stringify(merger.sourcesOf(output, p).map((l) => l.path))) }
+          return { result, merger, output }
+        }
+        const forward = lookups(paths)
+        const backward = lookups([...paths].reverse())
+        for (const [key, value] of forward.result) { expect(backward.result.get(key), key).toBe(value) }
+        let mismatches = 0
+        for (const p of paths) {
+          const value = at(forward.output, p)
+          const locations = forward.merger.sourcesOf(forward.output, p)
+          if (locations.length === 1 && (typeof value !== "object" || value === null) && at(locations[0].document, locations[0].path) !== value) { mismatches++ }
+        }
+        expect(mismatches).toBe(0)
+      }
+    }
+  })
+
+  it("returns plain locations: the document and the path", () => {
+    const doc = { definitions: { A: { type: "object" } }, allOf: [{ $ref: "#/definitions/A" }, { required: ["x"] }] }
+    const merger = createMerger({ sourceMap: true })
+    const output = merger.merge(doc)
+    for (const location of merger.sourcesOf(output, ["type"])) { expect(Object.keys(location)).toEqual(["document", "path"]) }
   })
 
   it("locates parts of a merged value that the source does not contain in the value", () => {
@@ -304,7 +331,7 @@ describe("source map", () => {
     const value = { allOf: [{ $ref: "#/definitions/A" }, { required: ["x"] }] }
     const merger = createMerger({ sourceMap: true })
     const output = merger.merge(value, { source })
-    expect(merger.sourcesOf(output, ["type"])).toEqual([{ document: source, path: s("definitions", "A", "type"), via: "$ref", target: s("definitions", "A") }])
-    expect(merger.sourcesOf(output, ["required", 0])).toEqual([{ document: value, path: s("allOf", 1, "required", 0), via: "allOf" }])
+    expect(merger.sourcesOf(output, ["type"])).toEqual([{ document: source, path: s("definitions", "A", "type") }])
+    expect(merger.sourcesOf(output, ["required", 0])).toEqual([{ document: value, path: s("allOf", 1, "required", 0) }])
   })
 })
