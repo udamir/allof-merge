@@ -1543,6 +1543,8 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       const branches = (result as Record<string, any>)[combinaryKey] as { allOf: unknown[] }[]
       for (let i = 0; i < branches.length; i++) {
         const { allOf } = branches[i]
+        // the branch wrapper stands for its parts (found from them, not by a search of the documents)
+        derivedFrom!.set(branches[i], allOf)
         if (isPlainObject(allOf[0])) { derivedFrom!.set(allOf[0], node) }
         linkMember(allOf[allOf.length - 1], node, combinaryKey, i)
       }
@@ -2627,11 +2629,17 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
 
     // the location of the target of a $ref in the call's source, from its pointer (undefined for an anchor, an external
     // ref or a pointer that runs through another $ref)
+    // the segments of a local JSON pointer $ref (null for an external or anchor ref), parsed once per ref
+    const refSegments = new Map<string, string[] | null>()
     const refPlace = (target: object, ref: string, source: SourceCall): Place | undefined => {
-      const { filePath, pointer } = parseRef(ref)
-      if (filePath || isAnchorPointer(pointer)) { return undefined }
+      let segments = refSegments.get(ref)
+      if (segments === undefined) {
+        const { filePath, pointer } = parseRef(ref)
+        segments = filePath || isAnchorPointer(pointer) ? null : parsePointer(pointer)
+        refSegments.set(ref, segments)
+      }
+      if (!segments) { return undefined }
       const document = source.index.source
-      const segments = parsePointer(pointer)
       const path: JsonPath = []
       let value = document
       for (let i = 0; i < segments.length; i++) {
@@ -2687,6 +2695,15 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       const cached = locatedCache.get(record)
       if (cached) { return cached }
       const out: Location[] = []
+      // one item that is itself an input value (the common case): no walk
+      if (record.items.length === 1) {
+        const item = record.items[0]
+        if (typeof item === "object" && item !== null && !identityOrigin.has(item) && derived.get(item) === undefined) {
+          out.push({ node: item, anchor: item, record, steps: undefined })
+          locatedCache.set(record, out)
+          return out
+        }
+      }
       const seen = new Set<object>()
       const stack: unknown[] = []
       for (let i = record.items.length - 1; i >= 0; i--) { stack.push(record.items[i]) }
@@ -2727,7 +2744,8 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
     }
 
     // the locations of the value `child` at `key` below `from` (the locations of its parent)
-    const below = (from: Location[], key: string | number, child: unknown): Location[] => {
+    // (`next`: the key read below `child` next; an object location without it is dropped here, not after the next step)
+    const below = (from: Location[], key: string | number, child: unknown, next?: string | number): Location[] => {
       const out: Location[] = []
       for (const location of from) {
         const { node } = location
@@ -2740,7 +2758,9 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
         } else {
           continue
         }
-        out.push({ node: (node as Record<string | number, unknown>)[step], anchor: location.anchor, record: location.record, steps: { up: location.steps, key: step } })
+        const value = (node as Record<string | number, unknown>)[step]
+        if (next !== undefined && isPlainObject(value) && !hasOwn(value, String(next))) { continue }
+        out.push({ node: value, anchor: location.anchor, record: location.record, steps: { up: location.steps, key: step } })
       }
       // a value one of several sources writes as it is (the last title, the tightest bound) comes from those sources
       if (out.length > 1 && (typeof child !== "object" || child === null)) {
@@ -2771,11 +2791,12 @@ export const createMerger = (options: MergeOptions = {}): Merger => {
       if (!record) { return [] }
       let locations = located(record)
       let value: unknown = output
-      for (const key of path) {
+      for (let k = 0; k < path.length; k++) {
+        const key = path[k]
         if (!locations.length) { return [] }
         const child = typeof value === "object" && value !== null && hasOwn(value, String(key)) ? (value as Record<string | number, unknown>)[key] : undefined
         const own = typeof child === "object" && child !== null ? records.get(child) : undefined
-        const found = below(locations, key, child)
+        const found = below(locations, key, child, isPlainObject(child) ? path[k + 1] : undefined)
         locations = own ? reached(located(own), found) : found
         value = child
       }
