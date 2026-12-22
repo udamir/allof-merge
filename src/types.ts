@@ -84,12 +84,25 @@ export interface Merger {
   // whether merge(value, options) can produce anything but a plain copy of `value` (or report an issue other than a
   // limit): false for subtrees without allOf and without the forms the merger's options rewrite
   needsMerge: (value: unknown, options?: Pick<MergeOptions, "source">) => boolean
-  // with `sourceMap: true`: the paths in the source document of the values that the value at `path` of `output` (a
-  // result of this merger, or an object in it) is merged from: an allOf item, a `$ref` target, the node's own keyword.
-  // Several paths when several values contribute (a `required` member written by two items, a property declared in
-  // two items); empty when no source writes the value (a keyword the merge computed) or the option is off. A path is
-  // in the document of the call that created the value (`source`, else the merged value itself)
-  sourcesOf: (output: unknown, path?: JsonPath) => JsonPath[]
+  // with `sourceMap: true`: where the values that the value at `path` of `output` (a result of this merger, or an
+  // object in it) is merged from are written: an allOf item, a `$ref` target, the node's own keyword. Several
+  // locations when several values contribute (a `required` member written by two items, a property declared in two
+  // items); none when no input writes the value (a keyword the merge computed) or the option is off
+  sourcesOf: (output: unknown, path?: JsonPath) => SourceLocation[]
+}
+
+// a location of an input value that a merged value comes from
+export interface SourceLocation {
+  // the document of the merge call that created the value: its `source`, or the merged value itself for a part that
+  // is not in the source (a value passed to `merge` that the source does not contain)
+  document: unknown
+  // the path of the input value in `document`
+  path: JsonPath
+  // how the input value is reached last from the merged node it belongs to: through a `$ref` target, through an
+  // `allOf` member; absent: written in the node itself (or below it)
+  via?: "$ref" | "allOf"
+  // the path in `document` of the last `$ref` target on the way
+  target?: JsonPath
 }
 
 export interface RefNode {

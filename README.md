@@ -100,7 +100,7 @@ Results of one merger share objects (the same `$ref` target is merged once). Do 
 
 ### Where a merged value comes from
 
-With `sourceMap: true` a merger records where every merged value comes from. `merger.sourcesOf(output, path)` returns the paths in the source document of the values that the value at `path` of `output` (a result of the merger, or an object in it) is merged from:
+With `sourceMap: true` a merger records where every merged value comes from. `merger.sourcesOf(output, path)` returns the locations of the input values that the value at `path` of `output` (a result of the merger, or an object in it) is merged from:
 
 ```ts
 const merger = createMerger({ sourceMap: true })
@@ -108,14 +108,20 @@ const result = merger.merge(doc)
 const pet = result.components.schemas.Pet
 
 merger.sourcesOf(pet, ["properties", "id"])
-// [["components", "schemas", "Base", "properties", "id"]]: from the $ref target
-merger.sourcesOf(pet, ["required"])
-// [["components", "schemas", "Base", "required"], ["components", "schemas", "Pet", "allOf", 1, "required"]]
+// [{ document: doc, path: ["components", "schemas", "Base", "properties", "id"],
+//    via: "$ref", target: ["components", "schemas", "Base"] }]
 merger.sourcesOf(pet, ["required", 1])
-// [["components", "schemas", "Pet", "allOf", 1, "required", 0]]: the item that writes "name"
+// [{ document: doc, path: ["components", "schemas", "Pet", "allOf", 1, "required", 0], via: "allOf" }]
 ```
 
-A value written by several parts has several paths; a value one part writes as it is (the winning `title`, the tightest bound) has that part's path; a value no part writes (computed by the merge) has none. The paths point into the document of the call (`source`, else the merged value).
+| Field | Description |
+|---|---|
+| `document` | The document `path` is in: the call's `source`, or the merged value for a part the source does not contain |
+| `path` | Where the input value is written |
+| `via` | How it is reached last from the merged schema: `"$ref"` (a `$ref` target), `"allOf"` (an `allOf` member), absent (written in the schema itself) |
+| `target` | The path of the last `$ref` target on the way |
+
+A value written by several parts has several locations (a property declared in two members, a `required` name written twice); a value one part writes as it is (the winning `title`, the tightest bound) has that part's location; a value no part writes (computed by the merge) has none.
 
 `merger.hook` (also `allOfResolverHook(options)`) is the same merge as a [json-crawl](https://github.com/udamir/json-crawl) clone hook, for combining it with your own hooks: `syncClone(doc, [merger.hook, myHook], { rules: jsonSchemaMergeRules(), circular: false })`. The hook merges only where the `rules` passed to `syncClone` mark a schema location, and `circular: false` is required.
 

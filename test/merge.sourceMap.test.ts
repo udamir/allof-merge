@@ -3,7 +3,7 @@ import path from "node:path"
 import { describe, it, expect } from "vite-plus/test"
 import type { JsonPath } from "json-crawl"
 
-import { createMerger, merge } from "../src/index.ts"
+import { type Merger, createMerger, merge } from "../src/index.ts"
 import { loadCorpus } from "./fuzz/corpus.ts"
 
 // the value at `path` of `doc` (own members only), or `missing`
@@ -38,7 +38,8 @@ const expectResolvable = (doc: unknown, options = {}) => {
   const output = merger.merge(doc)
   let checked = 0
   walk(output, (path) => {
-    for (const source of merger.sourcesOf(output, path)) {
+    for (const { document, path: source } of merger.sourcesOf(output, path)) {
+      expect(document).toBe(doc)
       expect(at(doc, source), `${path.join("/")} <- ${source.join("/")}`).not.toBe(missing)
       checked++
     }
@@ -48,6 +49,9 @@ const expectResolvable = (doc: unknown, options = {}) => {
   return { merger, output }
 }
 
+// the source paths of the value at `path` of `output`
+const sources = (merger: Merger, output: unknown, path?: JsonPath): JsonPath[] => merger.sourcesOf(output, path).map((location) => location.path)
+
 const s = (...path: (string | number)[]): JsonPath => path
 
 describe("source map", () => {
@@ -55,8 +59,8 @@ describe("source map", () => {
     const merger = createMerger()
     const output = merger.merge({ allOf: [{ type: "string" }, { minLength: 1 }] })
     expect(output).toEqual({ type: "string", minLength: 1 })
-    expect(merger.sourcesOf(output)).toEqual([])
-    expect(merger.sourcesOf(output, ["type"])).toEqual([])
+    expect(sources(merger, output)).toEqual([])
+    expect(sources(merger, output, ["type"])).toEqual([])
   })
 
   it("keeps the merged output unchanged", () => {
@@ -69,12 +73,12 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output = merger.merge(doc)
     expect(output).toEqual({ title: "T", type: "string", minLength: 1, maxLength: 3 })
-    expect(merger.sourcesOf(output)).toEqual([s("allOf", 0), s("allOf", 1), s("allOf", 2), s()])
-    expect(merger.sourcesOf(output, ["title"])).toEqual([s("title")])
-    expect(merger.sourcesOf(output, ["type"])).toEqual([s("allOf", 0, "type")])
-    expect(merger.sourcesOf(output, ["minLength"])).toEqual([s("allOf", 1, "minLength")])
+    expect(sources(merger, output)).toEqual([s("allOf", 0), s("allOf", 1), s("allOf", 2), s()])
+    expect(sources(merger, output, ["title"])).toEqual([s("title")])
+    expect(sources(merger, output, ["type"])).toEqual([s("allOf", 0, "type")])
+    expect(sources(merger, output, ["minLength"])).toEqual([s("allOf", 1, "minLength")])
     // the tightest bound comes from the item that writes it
-    expect(merger.sourcesOf(output, ["maxLength"])).toEqual([s("allOf", 2, "maxLength")])
+    expect(sources(merger, output, ["maxLength"])).toEqual([s("allOf", 2, "maxLength")])
   })
 
   it("maps $ref items to the target", () => {
@@ -89,12 +93,12 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(doc)
     const pet = output.properties.pet
-    expect(merger.sourcesOf(pet)).toEqual([s("definitions", "Base"), s("properties", "pet", "allOf", 1)])
-    expect(merger.sourcesOf(pet, ["properties", "id", "type"])).toEqual([s("definitions", "Base", "properties", "id", "type")])
-    expect(merger.sourcesOf(pet, ["properties", "name"])).toEqual([s("properties", "pet", "allOf", 1, "properties", "name")])
-    expect(merger.sourcesOf(pet, ["required", 0])).toEqual([s("definitions", "Base", "required", 0)])
+    expect(sources(merger, pet)).toEqual([s("definitions", "Base"), s("properties", "pet", "allOf", 1)])
+    expect(sources(merger, pet, ["properties", "id", "type"])).toEqual([s("definitions", "Base", "properties", "id", "type")])
+    expect(sources(merger, pet, ["properties", "name"])).toEqual([s("properties", "pet", "allOf", 1, "properties", "name")])
+    expect(sources(merger, pet, ["required", 0])).toEqual([s("definitions", "Base", "required", 0)])
     // the same lookup from the root of the output
-    expect(merger.sourcesOf(output, ["properties", "pet", "properties", "id", "type"])).toEqual([s("definitions", "Base", "properties", "id", "type")])
+    expect(sources(merger, output, ["properties", "pet", "properties", "id", "type"])).toEqual([s("definitions", "Base", "properties", "id", "type")])
   })
 
   it("maps a $ref with sibling keywords (mergeRefSibling)", () => {
@@ -102,8 +106,8 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true, mergeRefSibling: true })
     const output: any = merger.merge(doc)
     expect(output.properties.a).toEqual({ type: "string", maxLength: 3 })
-    expect(merger.sourcesOf(output, ["properties", "a", "type"])).toEqual([s("definitions", "A", "type")])
-    expect(merger.sourcesOf(output, ["properties", "a", "maxLength"])).toEqual([s("properties", "a", "maxLength")])
+    expect(sources(merger, output, ["properties", "a", "type"])).toEqual([s("definitions", "A", "type")])
+    expect(sources(merger, output, ["properties", "a", "maxLength"])).toEqual([s("properties", "a", "maxLength")])
   })
 
   it("maps nested allOf to the innermost item", () => {
@@ -111,9 +115,9 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output = merger.merge(doc)
     expect(output).toEqual({ type: "object", required: ["a"], minProperties: 1 })
-    expect(merger.sourcesOf(output, ["type"])).toEqual([s("allOf", 0, "allOf", 0, "type")])
-    expect(merger.sourcesOf(output, ["required", 0])).toEqual([s("allOf", 0, "allOf", 1, "allOf", 0, "required", 0)])
-    expect(merger.sourcesOf(output, ["minProperties"])).toEqual([s("allOf", 1, "minProperties")])
+    expect(sources(merger, output, ["type"])).toEqual([s("allOf", 0, "allOf", 0, "type")])
+    expect(sources(merger, output, ["required", 0])).toEqual([s("allOf", 0, "allOf", 1, "allOf", 0, "required", 0)])
+    expect(sources(merger, output, ["minProperties"])).toEqual([s("allOf", 1, "minProperties")])
   })
 
   it("lists every item of an overlapping property, and the item of each of its keywords", () => {
@@ -126,12 +130,12 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(doc)
     expect(output.properties.a).toEqual({ type: "string", description: "second", maxLength: 3 })
-    expect(merger.sourcesOf(output, ["properties"])).toEqual([s("allOf", 0, "properties"), s("allOf", 1, "properties")])
-    expect(merger.sourcesOf(output, ["properties", "a"])).toEqual([s("allOf", 0, "properties", "a"), s("allOf", 1, "properties", "a")])
-    expect(merger.sourcesOf(output, ["properties", "a", "type"])).toEqual([s("allOf", 0, "properties", "a", "type")])
+    expect(sources(merger, output, ["properties"])).toEqual([s("allOf", 0, "properties"), s("allOf", 1, "properties")])
+    expect(sources(merger, output, ["properties", "a"])).toEqual([s("allOf", 0, "properties", "a"), s("allOf", 1, "properties", "a")])
+    expect(sources(merger, output, ["properties", "a", "type"])).toEqual([s("allOf", 0, "properties", "a", "type")])
     // last wins: the value is written by the second item
-    expect(merger.sourcesOf(output, ["properties", "a", "description"])).toEqual([s("allOf", 1, "properties", "a", "description")])
-    expect(merger.sourcesOf(output, ["properties", "b"])).toEqual([s("allOf", 1, "properties", "b")])
+    expect(sources(merger, output, ["properties", "a", "description"])).toEqual([s("allOf", 1, "properties", "a", "description")])
+    expect(sources(merger, output, ["properties", "b"])).toEqual([s("allOf", 1, "properties", "b")])
   })
 
   it("maps the members of a required union to every item that writes them", () => {
@@ -139,10 +143,10 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(doc)
     expect(output.required).toEqual(["a", "b", "c"])
-    expect(merger.sourcesOf(output, ["required"])).toEqual([s("allOf", 0, "required"), s("allOf", 1, "required")])
-    expect(merger.sourcesOf(output, ["required", 0])).toEqual([s("allOf", 0, "required", 0), s("allOf", 1, "required", 1)])
-    expect(merger.sourcesOf(output, ["required", 1])).toEqual([s("allOf", 0, "required", 1)])
-    expect(merger.sourcesOf(output, ["required", 2])).toEqual([s("allOf", 1, "required", 0)])
+    expect(sources(merger, output, ["required"])).toEqual([s("allOf", 0, "required"), s("allOf", 1, "required")])
+    expect(sources(merger, output, ["required", 0])).toEqual([s("allOf", 0, "required", 0), s("allOf", 1, "required", 1)])
+    expect(sources(merger, output, ["required", 1])).toEqual([s("allOf", 0, "required", 1)])
+    expect(sources(merger, output, ["required", 2])).toEqual([s("allOf", 1, "required", 0)])
   })
 
   it("maps a contradiction to the items of the conjunction", () => {
@@ -150,7 +154,7 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(doc)
     expect(output.properties.a).toBe(false)
-    expect(merger.sourcesOf(output, ["properties", "a"])).toEqual([s("properties", "a")])
+    expect(sources(merger, output, ["properties", "a"])).toEqual([s("properties", "a")])
   })
 
   it("maps a computed keyword to the items that write it", () => {
@@ -158,7 +162,7 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(doc)
     expect(output.type).toBe("string")
-    expect(merger.sourcesOf(output, ["type"])).toEqual([s("allOf", 0, "type"), s("allOf", 1, "type")])
+    expect(sources(merger, output, ["type"])).toEqual([s("allOf", 0, "type"), s("allOf", 1, "type")])
   })
 
   it("maps the branches of a oneOf product", () => {
@@ -166,8 +170,8 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true, dropFalseBranches: false })
     const output: any = merger.merge(doc)
     expect(output.oneOf[1]).toEqual({ type: "string", maxLength: 2 })
-    expect(merger.sourcesOf(output, ["oneOf", 1])).toEqual([s("allOf", 0, "oneOf", 0), s("allOf", 1, "oneOf", 1)])
-    expect(merger.sourcesOf(output, ["oneOf", 1, "maxLength"])).toEqual([s("allOf", 1, "oneOf", 1, "maxLength")])
+    expect(sources(merger, output, ["oneOf", 1])).toEqual([s("allOf", 0, "oneOf", 0), s("allOf", 1, "oneOf", 1)])
+    expect(sources(merger, output, ["oneOf", 1, "maxLength"])).toEqual([s("allOf", 1, "oneOf", 1, "maxLength")])
   })
 
   it("maps cycles without looping", () => {
@@ -180,8 +184,8 @@ describe("source map", () => {
     const { merger, output } = expectResolvable(doc)
     const node = (output as any).definitions.Node
     expect(node.properties.next).toEqual({ $ref: "#/definitions/Node" })
-    expect(merger.sourcesOf(node, ["properties", "next", "$ref"])).toEqual([s("definitions", "Node", "allOf", 1, "properties", "next", "$ref")])
-    expect(merger.sourcesOf(node, ["type"])).toEqual([s("definitions", "Node", "allOf", 0, "type")])
+    expect(sources(merger, node, ["properties", "next", "$ref"])).toEqual([s("definitions", "Node", "allOf", 1, "properties", "next", "$ref")])
+    expect(sources(merger, node, ["type"])).toEqual([s("definitions", "Node", "allOf", 0, "type")])
   })
 
   it("maps a cycle through allOf items", () => {
@@ -192,19 +196,19 @@ describe("source map", () => {
       },
     }
     const { merger, output } = expectResolvable(doc)
-    expect(merger.sourcesOf(output, ["properties", "foo", "description"])).toEqual([s("properties", "foo", "allOf", 0, "description")])
-    expect(merger.sourcesOf(output, ["properties", "foo", "type"])).toEqual([s("type")])
+    expect(sources(merger, output, ["properties", "foo", "description"])).toEqual([s("properties", "foo", "allOf", 0, "description")])
+    expect(sources(merger, output, ["properties", "foo", "type"])).toEqual([s("type")])
   })
 
   it("maps a value of a merge with a separate source document", () => {
     const source = { definitions: { A: { type: "object", properties: { x: { type: "string" } } } }, root: { allOf: [{ $ref: "#/definitions/A" }, { required: ["x"] }] } }
     const merger = createMerger({ sourceMap: true })
     const output: any = merger.merge(source.root, { source })
-    expect(merger.sourcesOf(output, ["properties", "x", "type"])).toEqual([s("definitions", "A", "properties", "x", "type")])
-    expect(merger.sourcesOf(output, ["required", 0])).toEqual([s("root", "allOf", 1, "required", 0)])
+    expect(sources(merger, output, ["properties", "x", "type"])).toEqual([s("definitions", "A", "properties", "x", "type")])
+    expect(sources(merger, output, ["required", 0])).toEqual([s("root", "allOf", 1, "required", 0)])
     // a repeated call returns the cached output, mapped the same way
     expect(merger.merge(source.root, { source })).toBe(output)
-    expect(merger.sourcesOf(output, ["required", 0])).toEqual([s("root", "allOf", 1, "required", 0)])
+    expect(sources(merger, output, ["required", 0])).toEqual([s("root", "allOf", 1, "required", 0)])
   })
 
   it("maps shared outputs (one $ref target merged at several places) to the target", () => {
@@ -213,7 +217,7 @@ describe("source map", () => {
       properties: { a: { $ref: "#/definitions/A" }, b: { allOf: [{ $ref: "#/definitions/A" }] } },
     }
     const { merger, output } = expectResolvable(doc)
-    expect(merger.sourcesOf(output, ["properties", "b", "properties", "x", "type"])).toEqual([s("definitions", "A", "allOf", 1, "properties", "x", "type")])
+    expect(sources(merger, output, ["properties", "b", "properties", "x", "type"])).toEqual([s("definitions", "A", "allOf", 1, "properties", "x", "type")])
   })
 
   it("maps distributed oneOf siblings (mergeCombinarySibling)", () => {
@@ -221,15 +225,15 @@ describe("source map", () => {
     const merger = createMerger({ sourceMap: true, mergeCombinarySibling: true })
     const output: any = merger.merge(doc)
     expect(output.oneOf[1]).toEqual({ type: "object", required: ["a"], properties: { a: { type: "number" } } })
-    expect(merger.sourcesOf(output, ["oneOf", 1, "required", 0])).toEqual([s("required", 0)])
-    expect(merger.sourcesOf(output, ["oneOf", 1, "properties", "a", "type"])).toEqual([s("oneOf", 1, "properties", "a", "type")])
+    expect(sources(merger, output, ["oneOf", 1, "required", 0])).toEqual([s("required", 0)])
+    expect(sources(merger, output, ["oneOf", 1, "properties", "a", "type"])).toEqual([s("oneOf", 1, "properties", "a", "type")])
   })
 
   it("keeps the map with keepSourceOrder and frozen output", () => {
     const doc = { allOf: [{ properties: { b: { type: "string" } } }, { properties: { a: { type: "number" } } }] }
     const merger = createMerger({ sourceMap: true, keepSourceOrder: true, freezeOutput: true })
     const output = merger.merge(doc)
-    expect(merger.sourcesOf(output, ["properties", "a", "type"])).toEqual([s("allOf", 1, "properties", "a", "type")])
+    expect(sources(merger, output, ["properties", "a", "type"])).toEqual([s("allOf", 1, "properties", "a", "type")])
   })
 
   it("resolves every source path of whole documents", () => {
@@ -251,5 +255,56 @@ describe("source map", () => {
       }
     }
     expect(cases).toBeGreaterThan(100)
+  })
+
+  it("tells how each value is reached: a $ref target, an allOf member, or the node itself", () => {
+    const doc = {
+      definitions: {
+        Root: { properties: { id: { type: "string" } } },
+        Base: { allOf: [{ $ref: "#/definitions/Root" }, { properties: { kind: { type: "string" } } }] },
+      },
+      properties: {
+        pet: { title: "Pet", allOf: [{ $ref: "#/definitions/Base" }, { properties: { name: { type: "string" } } }] },
+      },
+    }
+    const merger = createMerger({ sourceMap: true })
+    const output: any = merger.merge(doc)
+    const pet = output.properties.pet
+    expect(merger.sourcesOf(pet, ["properties", "id", "type"])).toEqual([
+      { document: doc, path: s("definitions", "Root", "properties", "id", "type"), via: "$ref", target: s("definitions", "Root") },
+    ])
+    // an allOf member of a $ref target: reached through the member last, inside the target
+    expect(merger.sourcesOf(pet, ["properties", "kind"])).toEqual([
+      { document: doc, path: s("definitions", "Base", "allOf", 1, "properties", "kind"), via: "allOf", target: s("definitions", "Base") },
+    ])
+    expect(merger.sourcesOf(pet, ["properties", "name"])).toEqual([
+      { document: doc, path: s("properties", "pet", "allOf", 1, "properties", "name"), via: "allOf" },
+    ])
+    expect(merger.sourcesOf(pet, ["title"])).toEqual([{ document: doc, path: s("properties", "pet", "title") }])
+  })
+
+  it("keeps the way of a property merged from several items", () => {
+    const doc = {
+      definitions: { Base: { properties: { a: { type: "string" } } } },
+      allOf: [{ $ref: "#/definitions/Base" }, { properties: { a: { maxLength: 3 } } }],
+    }
+    const merger = createMerger({ sourceMap: true })
+    const output = merger.merge(doc)
+    expect(merger.sourcesOf(output, ["properties", "a"])).toEqual([
+      { document: doc, path: s("definitions", "Base", "properties", "a"), via: "$ref", target: s("definitions", "Base") },
+      { document: doc, path: s("allOf", 1, "properties", "a"), via: "allOf" },
+    ])
+    expect(merger.sourcesOf(output, ["properties", "a", "type"])).toEqual([
+      { document: doc, path: s("definitions", "Base", "properties", "a", "type"), via: "$ref", target: s("definitions", "Base") },
+    ])
+  })
+
+  it("locates parts of a merged value that the source does not contain in the value", () => {
+    const source = { definitions: { A: { type: "object" } } }
+    const value = { allOf: [{ $ref: "#/definitions/A" }, { required: ["x"] }] }
+    const merger = createMerger({ sourceMap: true })
+    const output = merger.merge(value, { source })
+    expect(merger.sourcesOf(output, ["type"])).toEqual([{ document: source, path: s("definitions", "A", "type"), via: "$ref", target: s("definitions", "A") }])
+    expect(merger.sourcesOf(output, ["required", 0])).toEqual([{ document: value, path: s("allOf", 1, "required", 0), via: "allOf" }])
   })
 })

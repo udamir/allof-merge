@@ -4,7 +4,7 @@
 
 ### Added
 
-- `sourceMap` option and `merger.sourcesOf(output, path)`: the paths in the source document that a merged value comes from (allOf items, `$ref` targets, the schema's own keywords). Without the option nothing is recorded and the merge is as fast as before.
+- `sourceMap` option and `merger.sourcesOf(output, path)`: where a merged value comes from in the input (its path, and whether it is reached through a `$ref` target or an `allOf` member). Without the option nothing is recorded and the merge is as fast as before.
 
 ## 1.1.0
 
