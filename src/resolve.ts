@@ -18,6 +18,8 @@ export interface ResolutionIndex {
   resolvePointer(pointer: string): unknown
   // JSON pointer (without "#") of the first location of `node` in `source` (breadth-first, own members only), or undefined
   pointerOf(node: object): string | undefined
+  // path (array indexes as numbers) of the first location of `node` in `source`, as pointerOf, or undefined
+  pathOf(node: object): (string | number)[] | undefined
 }
 
 interface WalkResult {
@@ -178,7 +180,7 @@ export const createResolutionIndex = (source: unknown): ResolutionIndex => {
     return result
   }
 
-  const pointerOf = (node: object): string | undefined => {
+  const pathOf = (node: object): (string | number)[] | undefined => {
     if (!isObject(source)) { return undefined }
     if (!parents) {
       const map = new Map<object, { parent: object | undefined, key: string | number }>()
@@ -194,8 +196,13 @@ export const createResolutionIndex = (source: unknown): ResolutionIndex => {
       path.push(link.key)
       current = link.parent
     }
-    return buildPointer(path.reverse())
+    return path.reverse()
   }
 
-  return { source, resolve, resolvePointer, pointerOf }
+  const pointerOf = (node: object): string | undefined => {
+    const path = pathOf(node)
+    return path === undefined ? undefined : buildPointer(path)
+  }
+
+  return { source, resolve, resolvePointer, pointerOf, pathOf }
 }

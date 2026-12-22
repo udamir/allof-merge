@@ -34,6 +34,8 @@ export interface MergeOptions {
   keepSourceOrder?: boolean       // keys, properties and enum / required members of a merged node in the order they are
                                   // first written in the source (default false: allOf members, then the $ref target,
                                   // then the node's own keywords); which value wins is unchanged
+  sourceMap?: boolean             // record where every merged value comes from, read with `merger.sourcesOf` (default
+                                  // false: nothing is recorded)
   // always-safe simplifications of merged nodes (equivalences; each default true)
   dedupeAnyOf?: boolean           // identical anyOf branches of a merged node are kept once (never oneOf)
   dedupeFragments?: boolean       // identical allOf parts kept in a merged node are kept once
@@ -82,6 +84,12 @@ export interface Merger {
   // whether merge(value, options) can produce anything but a plain copy of `value` (or report an issue other than a
   // limit): false for subtrees without allOf and without the forms the merger's options rewrite
   needsMerge: (value: unknown, options?: Pick<MergeOptions, "source">) => boolean
+  // with `sourceMap: true`: the paths in the source document of the values that the value at `path` of `output` (a
+  // result of this merger, or an object in it) is merged from: an allOf item, a `$ref` target, the node's own keyword.
+  // Several paths when several values contribute (a `required` member written by two items, a property declared in
+  // two items); empty when no source writes the value (a keyword the merge computed) or the option is off. A path is
+  // in the document of the call that created the value (`source`, else the merged value itself)
+  sourcesOf: (output: unknown, path?: JsonPath) => JsonPath[]
 }
 
 export interface RefNode {

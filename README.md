@@ -98,6 +98,25 @@ merger.needsMerge(doc.components.schemas.Base) // false: nothing to merge, the c
 
 Results of one merger share objects (the same `$ref` target is merged once). Do not mutate them, or pass `freezeOutput: true`. Do not change the input documents while a merger is in use.
 
+### Where a merged value comes from
+
+With `sourceMap: true` a merger records where every merged value comes from. `merger.sourcesOf(output, path)` returns the paths in the source document of the values that the value at `path` of `output` (a result of the merger, or an object in it) is merged from:
+
+```ts
+const merger = createMerger({ sourceMap: true })
+const result = merger.merge(doc)
+const pet = result.components.schemas.Pet
+
+merger.sourcesOf(pet, ["properties", "id"])
+// [["components", "schemas", "Base", "properties", "id"]]: from the $ref target
+merger.sourcesOf(pet, ["required"])
+// [["components", "schemas", "Base", "required"], ["components", "schemas", "Pet", "allOf", 1, "required"]]
+merger.sourcesOf(pet, ["required", 1])
+// [["components", "schemas", "Pet", "allOf", 1, "required", 0]]: the item that writes "name"
+```
+
+A value written by several parts has several paths; a value one part writes as it is (the winning `title`, the tightest bound) has that part's path; a value no part writes (computed by the merge) has none. The paths point into the document of the call (`source`, else the merged value).
+
 `merger.hook` (also `allOfResolverHook(options)`) is the same merge as a [json-crawl](https://github.com/udamir/json-crawl) clone hook, for combining it with your own hooks: `syncClone(doc, [merger.hook, myHook], { rules: jsonSchemaMergeRules(), circular: false })`. The hook merges only where the `rules` passed to `syncClone` mark a schema location, and `circular: false` is required.
 
 ## Options
@@ -124,6 +143,7 @@ merge(value, options?: MergeOptions)
 | `dedupeCombinaryGroups` | `true` | Combine identical `oneOf` / `anyOf` groups of different items once |
 | `simplify` | `false` | Extra exact simplifications, see [Simplifications](#simplifications) |
 | `freezeOutput` | `false` | Deep-freeze the result |
+| `sourceMap` | `false` | Record where merged values come from, read with `merger.sourcesOf`, see [Where a merged value comes from](#where-a-merged-value-comes-from) |
 | `branchBudget` | `1024` | Max `oneOf` / `anyOf` combinations per call; above it the node is kept |
 | `maxRefExpansion` | `10000` | Max inlinings of one `$ref` target per call |
 | `expansionBudget` | `2000000` | Max schema nodes copied in by `$ref` inlining per call |

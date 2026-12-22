@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- `sourceMap` option and `merger.sourcesOf(output, path)`: the paths in the source document that a merged value comes from (allOf items, `$ref` targets, the schema's own keywords). Without the option nothing is recorded and the merge is as fast as before.
+
 ## 1.1.0
 
 Merged schemas can keep the order their parts are written in. Without the new option the output is the same as in 1.0.1.
