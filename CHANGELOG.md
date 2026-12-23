@@ -2,9 +2,12 @@
 
 ## 1.2.0
 
-### Added
-
-- `sourceMap` option and `merger.sourcesOf(output, path)`: the document and path where each merged value is written in the input. Without the option nothing is recorded and the merge is as fast as before.
+- **Source map:** `createMerger({ sourceMap: true })` records where each merged value comes from.
+- **`merger.sourcesOf(output, path)`:** returns the input locations, `{ document, path }`, of a merged value.
+- **Through `$ref`s:** a value reached through a `$ref` points to its place in the merger's `source`.
+- **Several origins:** a value written by several `allOf` parts lists each location; computed values list none.
+- **Types:** `SourceLocation` exported; `sourceMap` added to the options.
+- **Off by default:** without the option nothing is recorded and the output is the same as in 1.1.0.
 
 ## 1.1.0
 
