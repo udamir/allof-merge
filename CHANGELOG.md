@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- **Source map:** `createMerger({ sourceMap: true })` records where each merged value comes from.
+- **`merger.sourcesOf(output, path)`:** returns the input locations, `{ document, path }`, of a merged value.
+- **Through `$ref`s:** a value reached through a `$ref` points to its place in the merger's `source`.
+- **Several origins:** a value written by several `allOf` parts lists each location; computed values list none.
+- **Types:** `SourceLocation` exported; `sourceMap` added to the options.
+- **Off by default:** without the option nothing is recorded and the output is the same as in 1.1.0.
+
 ## 1.1.0
 
 Merged schemas can keep the order their parts are written in. Without the new option the output is the same as in 1.0.1.

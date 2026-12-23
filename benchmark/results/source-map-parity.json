@@ -1,0 +1,97 @@
+{
+  "check": "source-map-parity",
+  "ok": true,
+  "groups": [
+    {
+      "name": "data.json",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "wide-2000",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "deep-200",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "combinators-100",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "js-allof-200",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "cyclic-50",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "shared-500",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "oneof-200",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "github-rest",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "github-rest-schemas",
+      "cases": 1,
+      "identicalOnOff": 1,
+      "identicalBase": 1,
+      "differences": []
+    },
+    {
+      "name": "corpus/fuzz-history",
+      "cases": 350,
+      "identicalOnOff": 350,
+      "identicalBase": 350,
+      "differences": []
+    },
+    {
+      "name": "corpus/probes",
+      "cases": 199,
+      "identicalOnOff": 199,
+      "identicalBase": 199,
+      "differences": []
+    },
+    {
+      "name": "corpus/real-world",
+      "cases": 749,
+      "identicalOnOff": 749,
+      "identicalBase": 749,
+      "differences": []
+    }
+  ]
+}

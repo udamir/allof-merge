@@ -1,11 +1,16 @@
 {
   "name": "allof-merge-benchmark",
   "private": true,
-  "description": "Speed and correctness of allof-merge against other JSON Schema allOf mergers",
+  "description": "Speed and correctness of allof-merge against other JSON Schema allOf mergers, and the cost of its sourceMap option against allof-merge 1.1.0",
   "type": "module",
   "scripts": {
     "start": "pnpm --dir .. run build && node index.ts",
-    "typecheck": "tsc"
+    "bench:source-map": "pnpm --dir .. run build && node source-map.ts",
+    "check:source-map": "node checks/source-map-parity.ts",
+    "report": "node report.ts",
+    "report:check": "node report.ts --check",
+    "typecheck": "tsc",
+    "verify": "pnpm typecheck && pnpm report:check"
   },
   "dependencies": {
     "@cfworker/json-schema": "4.1.6",
@@ -15,6 +20,7 @@
     "@x0k/json-schema-merge": "1.1.1",
     "allof-merge": "link:..",
     "allof-merge-0.6": "npm:allof-merge@0.6.8",
+    "allof-merge-1.1": "npm:allof-merge@1.1.0",
     "json-schema-merge-allof": "0.8.1"
   },
   "devDependencies": {

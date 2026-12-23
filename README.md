@@ -98,6 +98,20 @@ merger.needsMerge(doc.components.schemas.Base) // false: nothing to merge, the c
 
 Results of one merger share objects (the same `$ref` target is merged once). Do not mutate them, or pass `freezeOutput: true`. Do not change the input documents while a merger is in use.
 
+### Where a merged value comes from
+
+With `sourceMap: true` a merger records where every merged value comes from. `merger.sourcesOf(output, path)` returns the input locations of the value at `path` of `output` (a result of the merger, or an object in it):
+
+```ts
+const merger = createMerger({ sourceMap: true })
+const pet = merger.merge(doc).components.schemas.Pet
+
+merger.sourcesOf(pet, ["properties", "id"])
+// [{ document: doc, path: ["components", "schemas", "Base", "properties", "id"] }]
+```
+
+`document` is the value passed to `merge`, or the merger's `source` for a part reached through a `$ref`; `path` is where the value is written in it. A value written by several parts has several locations, a value computed by the merge has none. Without the option nothing is recorded and `sourcesOf` returns `[]`.
+
 `merger.hook` (also `allOfResolverHook(options)`) is the same merge as a [json-crawl](https://github.com/udamir/json-crawl) clone hook, for combining it with your own hooks: `syncClone(doc, [merger.hook, myHook], { rules: jsonSchemaMergeRules(), circular: false })`. The hook merges only where the `rules` passed to `syncClone` mark a schema location, and `circular: false` is required.
 
 ## Options
@@ -124,6 +138,7 @@ merge(value, options?: MergeOptions)
 | `dedupeCombinaryGroups` | `true` | Combine identical `oneOf` / `anyOf` groups of different items once |
 | `simplify` | `false` | Extra exact simplifications, see [Simplifications](#simplifications) |
 | `freezeOutput` | `false` | Deep-freeze the result |
+| `sourceMap` | `false` | Record where merged values come from, read with `merger.sourcesOf`, see [Where a merged value comes from](#where-a-merged-value-comes-from) |
 | `branchBudget` | `1024` | Max `oneOf` / `anyOf` combinations per call; above it the node is kept |
 | `maxRefExpansion` | `10000` | Max inlinings of one `$ref` target per call |
 | `expansionBudget` | `2000000` | Max schema nodes copied in by `$ref` inlining per call |
